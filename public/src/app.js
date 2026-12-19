@@ -5,7 +5,8 @@ import { DISC, TRAIT, pairFor } from './guidance.js';
 import { computeTeam } from './team.js';
 import { rose, discMix, typeMix, groupMix, big5Avg } from './charts.js';
 import { resultBlock, guideHtml, summaryOf } from './blocks.js';
-import { suggestions, normalizeRecord, planStats } from './devplan.js';
+import { suggestions, normalizeRecord, planStats, isArchived } from './devplan.js';
+import { suggestActivities } from './activities.js';
 import { DEMO_MEMBERS, DEMO_RECORDS } from './demo.js';
 import { APP_NAME, t, fmtDate, SRC_LABEL } from './i18n.js';
 import { local, session, api, loadConfig, encodeResultCode, decodeResultCode, esc, copyText, saveFile, randomId } from './util.js';
@@ -38,7 +39,7 @@ const state = {
     imports: local.get(K.imports) || [],
     selfId: local.get(K.self) || 'local',
   },
-  ui: { flash: null, nextFlash: null, busy: false, withdrawAsk: false, removeAsk: false, importOpen: false, importMsg: '', code: '', linkCode: '', linkMsg: '', tab: 'overview', tabFor: '', draft: null, draftId: null, saveState: null, exporting: false },
+  ui: { flash: null, nextFlash: null, busy: false, withdrawAsk: false, removeAsk: false, importOpen: false, importMsg: '', code: '', linkCode: '', linkMsg: '', tab: 'overview', tabFor: '', draft: null, draftId: null, saveState: null, exporting: false, actSel: null },
 };
 
 // The team code arrives as ?team=CODE in the link the lead shares.
@@ -69,12 +70,15 @@ const ICON_SUN = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="t
 const ICON_MOON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 
 // ---------- Routing ----------
+const isLeadRoute = () => ['lead', 'member', 'activities'].includes(state.route.name);
+
 function parseRoute() {
   const h = decodeURIComponent(location.hash.replace(/^#/, ''));
   if (h.startsWith('test-') && BY_ID[h.slice(5)]) return { name: 'test', arg: h.slice(5) };
   if (h === 'me' || h.startsWith('me-')) return { name: 'me', arg: h.slice(3) };
   if (h === 'about') return { name: 'about', arg: '' };
   if (h === 'lead') return { name: 'lead', arg: '' };
+  if (h === 'lead-activities') return { name: 'activities', arg: '' };
   if (h.startsWith('lead-m-')) return { name: 'member', arg: h.slice(7) };
   return { name: 'home', arg: '' };
 }
@@ -101,7 +105,7 @@ function onRoute() {
     const firstOpen = a.items.findIndex((it) => !answers[it.id]);
     state.q = firstOpen === -1 ? a.items.length - 1 : firstOpen;
   }
-  if ((state.route.name === 'lead' || state.route.name === 'member') && !state.lead.loaded) loadLead();
+  if (isLeadRoute() && !state.lead.loaded) loadLead();
   render();
   const focusEl = state.route.arg && state.route.name === 'me' ? document.getElementById('r-' + state.route.arg) : root.querySelector('h1');
   if (focusEl) {
@@ -127,7 +131,7 @@ function render() {
   document.documentElement.lang = L();
   document.documentElement.dir = L() === 'ar' ? 'rtl' : 'ltr';
   document.title = APP_NAME[L()];
-  const wide = state.route.name === 'lead' || state.route.name === 'member';
+  const wide = isLeadRoute();
   const hasResults = Object.keys(state.me.results || {}).length > 0;
   const dark = effectiveTheme() === 'dark';
   root.innerHTML = `
@@ -166,6 +170,7 @@ function view() {
     case 'about': return viewAbout();
     case 'lead': return viewLead();
     case 'member': return viewMember();
+    case 'activities': return viewActivities();
     default: return viewHome();
   }
 }
@@ -516,6 +521,7 @@ function viewAbout() {
 // ---------- Lead: data ----------
 const importedMembers = () => state.lead.imports.map((m) => ({ ...m, source: m.source === 'demo' ? 'demo' : 'import' }));
 const findMember = (id) => state.lead.members.find((x) => x.id === id);
+const archived = (m) => isArchived(state.lead.records[m.id]);
 
 async function loadLead() {
   const lead = state.lead;
@@ -695,7 +701,9 @@ function viewLead() {
   if (lead.loading && !lead.loaded) return `<p class="muted" role="status">…</p>`;
   if (lead.error && !lead.loaded) return `<p class="flash flash-err" role="alert">${esc(lead.error)}</p>`;
 
-  const members = [...lead.members].sort((a, b) => a.name.localeCompare(b.name, L()));
+  const all = [...lead.members].sort((a, b) => a.name.localeCompare(b.name, L()));
+  const members = all.filter((m) => !archived(m));
+  const gone = all.filter(archived);
   const team = computeTeam(members);
   const live = server;
   const hasDemo = lead.imports.some((m) => m.source === 'demo');
@@ -705,7 +713,17 @@ function viewLead() {
         <thead><tr><th scope="col">${tr('colName')}</th><th scope="col">${tr('colDisc')}</th><th scope="col">${tr('colType')}</th><th scope="col">${tr('colBig5')}</th><th scope="col">${tr('colTests')}</th><th scope="col">${tr('colPlan')}</th><th scope="col">${tr('colUpdated')}</th></tr></thead>
         <tbody>${members.map(memberRow).join('')}</tbody>
       </table></div>`
-    : `<div class="empty"><p>${tr('emptyTeam')}</p>${!live ? `<button type="button" class="btn btn-quiet" data-act="demo-load">${tr('demoLoad')}</button>` : ''}</div>`;
+    : `<div class="empty"><p>${tr('emptyTeam')}</p>${!live && !all.length ? `<button type="button" class="btn btn-quiet" data-act="demo-load">${tr('demoLoad')}</button>` : ''}</div>`;
+  const archivedList = gone.length
+    ? `<details class="archived" ${state.ui.archOpen ? 'open' : ''} data-arch>
+        <summary>${tr('archivedTitle', { n: gone.length })}</summary>
+        <p class="help">${tr('archiveHelp')}</p>
+        <ul class="archived-list">${gone.map((m) => `<li>
+          <a class="row-link" href="#lead-m-${encodeURIComponent(m.id)}"><span class="row-rose">${rose(m.results?.disc || null, { size: 32, title: m.name })}</span><span class="row-name"><b>${esc(m.name)}</b><span class="cell-sub">${esc([m.role, tr('archivedOn', { date: fmtDate(lead.records[m.id].archivedAt, L()) })].filter(Boolean).join(' · '))}</span></span></a>
+          <button type="button" class="btn btn-quiet btn-small" data-act="restore" data-id="${esc(m.id)}">${tr('restoreMember')}</button>
+        </li>`).join('')}</ul>
+      </details>`
+    : '';
   const insights = team.counts.disc >= 3 || team.counts.type >= 3 || team.counts.big5 >= 3
     ? team.insights.length
       ? `<ul class="insights">${team.insights.map((i) => `<li>${esc(i.text[L()])} <span class="src">${esc(SRC_LABEL[i.src][L()])}</span></li>`).join('')}</ul>`
@@ -713,19 +731,20 @@ function viewLead() {
     : `<p class="muted">${tr('needThree')}</p>`;
 
   const selfOptions = [`<option value="local" ${lead.selfId === 'local' ? 'selected' : ''}>${tr('selfLocal')}${state.me.results?.disc ? ` (${discProfile(state.me.results.disc).primary})` : ''}</option>`]
-    .concat(members.filter((m) => m.results?.disc).map((m) => `<option value="${esc(m.id)}" ${lead.selfId === m.id ? 'selected' : ''}>${esc(m.name)} (${discProfile(m.results.disc).primary})</option>`))
+    .concat(all.filter((m) => m.results?.disc).map((m) => `<option value="${esc(m.id)}" ${lead.selfId === m.id ? 'selected' : ''}>${esc(m.name)} (${discProfile(m.results.disc).primary})</option>`))
     .join('');
   const base = location.origin + location.pathname;
   const link = base + (state.ui.linkCode.trim() ? `?team=${encodeURIComponent(state.ui.linkCode.trim())}` : '');
 
   return `
     <header class="page-head head-row">
-      <div><h1>${tr('teamTitle')}</h1><p class="muted">${tr('membersCount', { n: members.length })}</p></div>
+      <div><h1>${tr('teamTitle')}</h1><p class="muted">${tr('membersCount', { n: members.length })}${gone.length ? ` · ${tr('archivedCount', { n: gone.length })}` : ''}</p></div>
       <div class="btn-row">
         <button type="button" class="btn btn-primary" data-act="export-team" ${state.ui.exporting ? 'disabled' : ''}>${tr('exportAll')}</button>
+        <a class="btn btn-quiet" href="#lead-activities">${tr('activitiesBtn')}</a>
         ${live ? `<button type="button" class="btn btn-quiet" data-act="lead-refresh">${tr('refresh')}</button>` : ''}
         <button type="button" class="btn btn-quiet" data-act="lead-import-toggle" aria-expanded="${state.ui.importOpen}">${tr('importCodes')}</button>
-        ${!live && members.length ? `<button type="button" class="btn btn-ghost" data-act="${hasDemo ? 'demo-remove' : 'demo-load'}">${tr(hasDemo ? 'demoRemove' : 'demoLoad')}</button>` : ''}
+        ${!live && all.length ? `<button type="button" class="btn btn-ghost" data-act="${hasDemo ? 'demo-remove' : 'demo-load'}">${tr(hasDemo ? 'demoRemove' : 'demoLoad')}</button>` : ''}
         ${live ? `<button type="button" class="btn btn-ghost" data-act="lead-signout">${tr('signOut')}</button>` : ''}
       </div>
     </header>
@@ -741,6 +760,7 @@ function viewLead() {
     <section class="members-section">
       <h2>${tr('membersTitle')}</h2>
       ${table}
+      ${archivedList}
     </section>
     <div class="dash">
       <div class="dash-main">
@@ -826,6 +846,10 @@ function viewMember() {
   const remove = state.ui.removeAsk
     ? `<div class="confirm" role="group"><p>${tr('removeConfirm')}</p><button type="button" class="btn btn-danger" data-act="remove-yes">${tr('removeYes')}</button><button type="button" class="btn btn-ghost" data-act="remove-no">${tr('cancel')}</button></div>`
     : `<button type="button" class="btn btn-ghost" data-act="remove-ask">${tr('removeMember')}</button>`;
+  const isArch = !!rec.archivedAt;
+  const archiveBtn = isArch
+    ? `<button type="button" class="btn btn-quiet" data-act="restore" data-id="${esc(m.id)}">${tr('restoreMember')}</button>`
+    : `<button type="button" class="btn btn-quiet" data-act="archive" data-id="${esc(m.id)}">${tr('archiveMember')}</button>`;
   const sub = [m.role, rec.info.team].filter(Boolean).join(' · ');
   return `
     <a class="back" href="#lead">${tr('allTeam')}</a>
@@ -840,9 +864,13 @@ function viewMember() {
       <div class="member-head-actions"><button type="button" class="btn btn-primary" data-act="export-member" ${state.ui.exporting ? 'disabled' : ''}>${tr('exportFolder')}</button></div>
     </header>
     ${flash()}
+    ${isArch ? `<p class="status-line is-archived"><span class="status-dot" aria-hidden="true"></span><span>${tr('archivedBanner', { date: fmtDate(rec.archivedAt, L()) })}</span>${archiveBtn}</p>` : ''}
     <div class="tabs" role="tablist" aria-label="${esc(m.name)}">${tabs}</div>
     <div class="tab-panel" role="tabpanel" id="panel-${tab}" aria-labelledby="tab-${tab}">${panel}</div>
-    <div class="danger-zone">${remove}</div>`;
+    <div class="danger-zone">
+      ${isArch ? '' : `<div class="archive-row">${archiveBtn}<p class="help">${tr('archiveHelp')}</p></div>`}
+      ${remove}
+    </div>`;
 }
 
 function tabOverview(m) {
@@ -957,6 +985,98 @@ function tabNotes(m, rec) {
       ${notes}
     </section>
   </div>`;
+}
+
+// ---------- Lead: archive ----------
+/** Archive or restore a member. Only the lead's record changes; results stay as they are. */
+async function setArchived(id, on) {
+  const lead = state.lead;
+  const m = findMember(id);
+  if (!m) return;
+  await flushSave();
+  const onPage = state.ui.draftId === id;
+  const before = normalizeRecord(structuredClone(onPage ? state.ui.draft : lead.records[id] || null));
+  const next = { ...before, archivedAt: on ? new Date().toISOString() : '' };
+  try {
+    const res = await persistRecord(id, next);
+    lead.records[id] = { ...next, updatedAt: res.at };
+    if (onPage) state.ui.draft.archivedAt = next.archivedAt;
+    setFlash('ok', on ? 'archivedDone' : 'restoredDone', { name: m.name });
+    if (state.ui.actSel) state.ui.actSel = state.ui.actSel.filter((x) => x !== id);
+  } catch (e) {
+    setFlashText('err', errText(e));
+  }
+  render();
+}
+
+// ---------- Lead: team activities ----------
+function viewActivities() {
+  const gate = leadGate();
+  if (gate) return gate;
+  const lead = state.lead;
+  if (lead.loading && !lead.loaded) return `<p class="muted" role="status">…</p>`;
+  if (lead.error && !lead.loaded) return `<p class="flash flash-err" role="alert">${esc(lead.error)}</p>`;
+  const pool = lead.members.filter((m) => !archived(m)).sort((a, b) => a.name.localeCompare(b.name, L()));
+  const hasResults = (m) => Object.keys(m.results || {}).length > 0;
+  const sel = new Set((state.ui.actSel ?? pool.filter(hasResults).map((m) => m.id)).filter((id) => pool.some((m) => m.id === id)));
+  const chosen = pool.filter((m) => sel.has(m.id) && hasResults(m));
+
+  const picker = pool.length
+    ? `<ul class="pick-list">${pool.map((m) => {
+        const s = summaryOf(m.results || {}, L());
+        const tags = [s.disc ? `<b class="chip chip-${s.disc.primary.toLowerCase()}">${s.disc.primary}</b>` : '', s.type ? `<span class="type-chip">${s.type.code}</span>` : ''].join(' ');
+        const off = !hasResults(m);
+        return `<li><label class="pick ${off ? 'is-off' : ''}"><input type="checkbox" id="as-${esc(m.id)}" data-actsel="${esc(m.id)}" ${sel.has(m.id) && !off ? 'checked' : ''} ${off ? 'disabled' : ''}>
+          <span class="pick-name">${esc(m.name)}${m.role ? `<span class="cell-sub">${esc(m.role)}</span>` : ''}</span>
+          <span class="pick-tags">${off ? `<span class="cell-sub">${tr('actNoResults')}</span>` : tags}</span></label></li>`;
+      }).join('')}</ul>`
+    : `<p class="muted">${tr('emptyTeam')}</p>`;
+
+  let body;
+  if (chosen.length < 2) {
+    body = `<p class="muted">${tr('actNeedTwo')}</p>`;
+  } else {
+    const team = computeTeam(chosen);
+    const list = suggestActivities(chosen);
+    const card = (x, i) => `<li class="activity panel">
+        <div class="activity-head"><h3>${esc(x.activity.title[L()])}</h3><span class="cell-sub">${esc(x.activity.format[L()])}</span></div>
+        <p>${esc(x.activity.what[L()])}</p>
+        <div class="activity-cols">
+          <div><h4>${tr('actWhy')}</h4><ul class="plain-list why-list">${x.reasons.map((r) => `<li>${esc(r.text[L()])} <span class="src">${esc(SRC_LABEL[r.src][L()])}</span></li>`).join('')}</ul></div>
+          <div><h4>${tr('actHow')}</h4><ol class="steps">${x.activity.steps.map((st) => `<li>${esc(st[L()])}</li>`).join('')}</ol></div>
+        </div>
+        <p class="activity-tip"><b>${tr('actTip')}:</b> ${esc(x.activity.tip[L()])}</p>
+      </li>`;
+    const top = list.slice(0, 5);
+    const rest = list.slice(5);
+    body = `
+      <section class="panel">
+        <h2>${tr('actProfile')}</h2>
+        <div class="overview-grid">
+          <div><h3>${tr('discMix')} <span class="num muted">${team.counts.disc}</span></h3>${discMix(team.discCounts, L()) || `<p class="muted">–</p>`}</div>
+          <div><h3>${tr('typeMix')} <span class="num muted">${team.counts.type}</span></h3>${team.counts.type ? typeMix(team.typeSplit, L()) : `<p class="muted">–</p>`}</div>
+          <div><h3>${tr('big5Avg')} <span class="num muted">${team.counts.big5}</span></h3>${big5Avg(team.big5Avg, L()) || `<p class="muted">–</p>`}</div>
+        </div>
+      </section>
+      <section class="activities-section">
+        <h2>${tr('actSuggestions')}</h2>
+        ${top.length ? `<ol class="activity-list">${top.map(card).join('')}</ol>` : `<p class="muted">${tr('actEmpty')}</p>`}
+        ${rest.length ? `<details class="more-acts"><summary>${tr('actMore', { n: rest.length })}</summary><ol class="activity-list">${rest.map(card).join('')}</ol></details>` : ''}
+      </section>`;
+  }
+
+  return `
+    <a class="back" href="#lead">${tr('allTeam')}</a>
+    <header class="page-head"><h1>${tr('activitiesTitle')}</h1><p class="muted">${tr('activitiesBody')}</p></header>
+    <p class="reminder">${tr('actReminder')}</p>
+    <div class="act-layout">
+      <aside class="panel act-pick">
+        <div class="head-row"><h2 class="h-small">${tr('actPick')}</h2><span class="cell-sub" role="status">${tr('actSelected', { n: chosen.length })}</span></div>
+        <div class="btn-row"><button type="button" class="btn btn-ghost btn-small" data-act="act-all">${tr('actAll')}</button><button type="button" class="btn btn-ghost btn-small" data-act="act-none">${tr('actClear')}</button></div>
+        ${picker}
+      </aside>
+      <div class="act-main">${body}</div>
+    </div>`;
 }
 
 async function removeMember() {
@@ -1225,6 +1345,20 @@ document.addEventListener('click', async (e) => {
     case 'remove-yes':
       removeMember();
       break;
+    case 'archive':
+      setArchived(el.dataset.id, true);
+      break;
+    case 'restore':
+      setArchived(el.dataset.id, false);
+      break;
+    case 'act-all':
+      state.ui.actSel = state.lead.members.filter((m) => !archived(m) && Object.keys(m.results || {}).length).map((m) => m.id);
+      render();
+      break;
+    case 'act-none':
+      state.ui.actSel = [];
+      render();
+      break;
   }
 });
 
@@ -1271,6 +1405,10 @@ document.addEventListener('change', (e) => {
   } else if ((bind === 'name' || bind === 'role') && state.me.share && state.me.consent) {
     // Keep the lead's copy in step with a changed name or role.
     syncResults();
+  } else if (el.dataset?.actsel) {
+    const ids = new Set([...root.querySelectorAll('[data-actsel]:checked')].map((x) => x.dataset.actsel));
+    state.ui.actSel = [...ids];
+    render();
   } else if (el.hasAttribute?.('data-self')) {
     state.lead.selfId = el.value;
     local.set(K.self, el.value);
@@ -1322,6 +1460,11 @@ document.addEventListener('keydown', (e) => {
     answer(Number(e.key));
   }
 });
+
+// Remember whether the archived list is open across re-renders. 'toggle' doesn't bubble, so listen while capturing.
+document.addEventListener('toggle', (e) => {
+  if (e.target.matches?.('[data-arch]')) state.ui.archOpen = e.target.open;
+}, true);
 
 window.addEventListener('hashchange', onRoute);
 window.addEventListener('beforeunload', () => {

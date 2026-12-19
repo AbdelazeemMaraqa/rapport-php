@@ -2,7 +2,7 @@
 import { makeZip, safeName } from './zip.js';
 import { ASSESSMENTS } from './assessments/index.js';
 import { resultBlock, guideHtml, summaryOf } from './blocks.js';
-import { suggestions, normalizeRecord, planStats } from './devplan.js';
+import { suggestions, normalizeRecord, planStats, isArchived } from './devplan.js';
 import { computeTeam } from './team.js';
 import { discMix, groupMix, typeMix, big5Avg } from './charts.js';
 import { APP_NAME, t, fmtDate, SRC_LABEL } from './i18n.js';
@@ -198,7 +198,7 @@ const csvCell = (v) => {
 };
 
 function teamCsv(members, records, lang) {
-  const head = ['name', 'role', 'team', 'email', 'start_date', 'disc_primary', 'disc_secondary', 'D', 'I', 'S', 'C', 'type_code', 'type_name', 'type_group', 'EI', 'SN', 'TF', 'JP', 'openness', 'conscientiousness', 'extraversion', 'agreeableness', 'emotional_stability', 'goals_open', 'goals_done', 'next_review', 'notes', 'updated'];
+  const head = ['name', 'role', 'team', 'email', 'start_date', 'disc_primary', 'disc_secondary', 'D', 'I', 'S', 'C', 'type_code', 'type_name', 'type_group', 'EI', 'SN', 'TF', 'JP', 'openness', 'conscientiousness', 'extraversion', 'agreeableness', 'emotional_stability', 'goals_open', 'goals_done', 'next_review', 'notes', 'updated', 'archived'];
   const rows = members.map((m) => {
     const r = m.results || {};
     const rec = normalizeRecord(records[m.id]);
@@ -209,7 +209,7 @@ function teamCsv(members, records, lang) {
       s.disc?.primary, s.disc?.secondary, r.disc?.D, r.disc?.I, r.disc?.S, r.disc?.C,
       s.type?.code, s.type?.name, s.type?.group, r.type?.EI, r.type?.SN, r.type?.TF, r.type?.JP,
       r.big5?.O, r.big5?.C, r.big5?.E, r.big5?.A, r.big5?.ES,
-      st.open, st.done, st.review, st.notes, (m.updatedAt || '').slice(0, 10),
+      st.open, st.done, st.review, st.notes, (m.updatedAt || '').slice(0, 10), (rec.archivedAt || '').slice(0, 10),
     ].map(csvCell).join(',');
   });
   return '﻿' + [head.join(','), ...rows].join('\r\n') + '\r\n';
@@ -244,8 +244,8 @@ function overviewHtml(members, records, lang, css) {
 
 function readme(lang) {
   return lang === 'ar'
-    ? `${APP_NAME.ar} · ملفات الفريق\r\n\r\nلكل عضو مجلد فيه:\r\n- profile.html: نتائجه الكاملة وكيف تعمل معه (افتحه في المتصفح، ويمكن طباعته PDF)\r\n- development-plan.html: خطة التطوير والاقتراحات وملاحظات الجلسات الفردية\r\n- notes.md: الخطة والملاحظات كنص قابل للتعديل\r\n- data.json: كل البيانات بصيغة قابلة للمعالجة\r\n\r\nوفي المجلد الرئيسي:\r\n- team-overview.html: صورة الفريق\r\n- team.csv: جدول للفريق كله (يفتح في Excel)\r\n\r\nهذه بيانات شخصية: احفظها في مكان آمن، ولا تستخدمها في التقييم أو الترقيات.\r\n`
-    : `${APP_NAME.en} · team files\r\n\r\nEach member has a folder with:\r\n- profile.html: full results and how to work with them (open in a browser; print to PDF if needed)\r\n- development-plan.html: development plan, suggestions and 1:1 notes\r\n- notes.md: the plan and notes as editable text\r\n- data.json: all the data in a machine-readable form\r\n\r\nIn the main folder:\r\n- team-overview.html: the team picture\r\n- team.csv: one table for the whole team (opens in Excel)\r\n\r\nThis is personal data: keep it somewhere safe, and don't use it for ratings or promotions.\r\n`;
+    ? `${APP_NAME.ar} · ملفات الفريق\r\n\r\nلكل عضو مجلد فيه:\r\n- profile.html: نتائجه الكاملة وكيف تعمل معه (افتحه في المتصفح، ويمكن طباعته PDF)\r\n- development-plan.html: خطة التطوير والاقتراحات وملاحظات الجلسات الفردية\r\n- notes.md: الخطة والملاحظات كنص قابل للتعديل\r\n- data.json: كل البيانات بصيغة قابلة للمعالجة\r\n\r\nوفي المجلد الرئيسي:\r\n- team-overview.html: صورة الفريق\r\n- team.csv: جدول للفريق كله (يفتح في Excel)\r\n- archived: مجلدات الأعضاء المؤرشفين، إن وُجدوا\r\n\r\nهذه بيانات شخصية: احفظها في مكان آمن، ولا تستخدمها في التقييم أو الترقيات.\r\n`
+    : `${APP_NAME.en} · team files\r\n\r\nEach member has a folder with:\r\n- profile.html: full results and how to work with them (open in a browser; print to PDF if needed)\r\n- development-plan.html: development plan, suggestions and 1:1 notes\r\n- notes.md: the plan and notes as editable text\r\n- data.json: all the data in a machine-readable form\r\n\r\nIn the main folder:\r\n- team-overview.html: the team picture\r\n- team.csv: one table for the whole team (opens in Excel)\r\n- archived: folders for archived members, if any\r\n\r\nThis is personal data: keep it somewhere safe, and don't use it for ratings or promotions.\r\n`;
 }
 
 const stamp = () => new Date().toISOString().slice(0, 10);
@@ -254,14 +254,21 @@ const stamp = () => new Date().toISOString().slice(0, 10);
 export async function exportTeam(members, records, lang) {
   const css = await appCss();
   const sorted = [...members].sort((a, b) => a.name.localeCompare(b.name, lang));
+  // Archived members stay in the backup (in their own folder and in team.csv) but not in the team overview.
+  const active = sorted.filter((m) => !isArchived(records[m.id]));
+  const archived = sorted.filter((m) => isArchived(records[m.id]));
   const root = `${APP_NAME.en}-team-${stamp()}`;
   const files = [
     { path: `${root}/README.txt`, data: readme(lang) },
-    { path: `${root}/team-overview.html`, data: overviewHtml(sorted, records, lang, css) },
+    { path: `${root}/team-overview.html`, data: overviewHtml(active, records, lang, css) },
     { path: `${root}/team.csv`, data: teamCsv(sorted, records, lang) },
   ];
-  sorted.forEach((m, i) => {
+  active.forEach((m, i) => {
     const folder = `${root}/${String(i + 1).padStart(2, '0')} - ${safeName(m.name, 'member')}`;
+    files.push(...memberFiles(folder, m, normalizeRecord(records[m.id]), lang, css));
+  });
+  archived.forEach((m, i) => {
+    const folder = `${root}/archived/${String(i + 1).padStart(2, '0')} - ${safeName(m.name, 'member')}`;
     files.push(...memberFiles(folder, m, normalizeRecord(records[m.id]), lang, css));
   });
   return { filename: `${root}.zip`, bytes: makeZip(files) };

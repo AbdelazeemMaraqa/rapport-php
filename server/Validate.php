@@ -170,6 +170,8 @@ final class Validate
                 'review' => self::day($plan['review'] ?? ''),
             ],
             'notes' => $cleanNotes,
+            // Set when the lead archives the member; empty means active.
+            'archivedAt' => self::isoDate($rec['archivedAt'] ?? null),
         ]];
     }
 }

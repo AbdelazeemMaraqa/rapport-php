@@ -48,6 +48,10 @@ check(count($r['value']['plan']['goals']) === 2, 'empty goals dropped');
 check($r['value']['plan']['goals'][1]['status'] === 'todo', 'unknown status becomes todo');
 check($r['value']['plan']['review'] === '', 'bad review date dropped');
 check(count($r['value']['notes']) === 1, 'empty notes dropped');
+check($r['value']['archivedAt'] === '', 'records are active unless archived');
+$arch = Validate::record(['archivedAt' => '2026-12-19T10:00:00Z']);
+check($arch['value']['archivedAt'] === '2026-12-19T10:00:00.000Z', 'archive date kept and normalised');
+check(Validate::record(['archivedAt' => 'yesterday-ish'])['value']['archivedAt'] === '', 'bad archive date dropped');
 check(Validate::record(null)['ok'] === false, 'record must be an object');
 check(Validate::record(['plan' => ['goals' => array_fill(0, 41, ['text' => 'x'])]])['ok'] === false, 'goal limit');
 

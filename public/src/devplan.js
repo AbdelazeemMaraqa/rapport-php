@@ -114,6 +114,7 @@ export function emptyRecord() {
     info: { team: '', email: '', phone: '', startDate: '', about: '' },
     plan: { focus: '', goals: [], support: '', review: '' },
     notes: [],
+    archivedAt: '',
     updatedAt: '',
   };
 }
@@ -126,6 +127,7 @@ export function normalizeRecord(rec) {
     info: { ...e.info, ...(rec.info || {}) },
     plan: { ...e.plan, ...(rec.plan || {}), goals: Array.isArray(rec.plan?.goals) ? rec.plan.goals : [] },
     notes: Array.isArray(rec.notes) ? rec.notes : [],
+    archivedAt: typeof rec.archivedAt === 'string' ? rec.archivedAt : '',
     updatedAt: rec.updatedAt || '',
   };
 }
@@ -140,3 +142,6 @@ export function planStats(rec) {
     notes: (rec?.notes || []).length,
   };
 }
+
+/** True when the lead has archived this member (hidden from the team table and team picture). */
+export const isArchived = (rec) => !!rec?.archivedAt;

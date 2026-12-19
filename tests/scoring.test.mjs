@@ -211,3 +211,53 @@ test('team export builds a folder per member with every file', async () => {
   const one = await exportMember(DEMO_MEMBERS[0], undefined, 'en');
   assert.equal(Object.keys(readZip(one.bytes)).length, 4);
 });
+
+// ---- Archive and team activities ----
+import { isArchived } from '../public/src/devplan.js';
+import { ACTIVITIES, groupProfile, suggestActivities } from '../public/src/activities.js';
+
+test('archive flag survives normalisation', () => {
+  assert.equal(isArchived(normalizeRecord(null)), false);
+  assert.equal(isArchived(normalizeRecord({ archivedAt: '2026-12-19T10:00:00.000Z' })), true);
+  assert.equal(normalizeRecord({ archivedAt: 42 }).archivedAt, '');
+});
+
+const person = (id, disc, type, big5) => ({ id, name: id, results: { disc, type, big5 } });
+const quiet = [
+  person('a', { D: 20, I: 20, S: 80, C: 70 }, { EI: 60, SN: -50, TF: 40, JP: -40 }, { O: 40, C: 70, E: 25, A: 80, ES: 35 }),
+  person('b', { D: 25, I: 30, S: 85, C: 60 }, { EI: 70, SN: -40, TF: 50, JP: -30 }, { O: 45, C: 65, E: 30, A: 75, ES: 40 }),
+  person('c', { D: 30, I: 20, S: 50, C: 90 }, { EI: 50, SN: -60, TF: -30, JP: -50 }, { O: 50, C: 80, E: 35, A: 70, ES: 38 }),
+];
+
+test('group profile counts styles, letters and averages', () => {
+  const p = groupProfile(quiet);
+  assert.equal(p.size, 3);
+  assert.deepEqual(p.disc.primary, { D: 0, I: 0, S: 2, C: 1 });
+  assert.equal(p.type.letters.I, 3);
+  assert.equal(p.big5.avg.E, 30);
+});
+
+test('activities match the group and explain why', () => {
+  const list = suggestActivities(quiet);
+  assert.ok(list.length > 0);
+  for (const x of list) {
+    assert.ok(x.reasons.length > 0, `${x.activity.id} has reasons`);
+    for (const r of x.reasons) assert.ok(r.text.ar && r.text.en && !/\{\w+\}/.test(r.text.en + r.text.ar), 'reason text filled in');
+  }
+  for (let i = 1; i < list.length; i++) assert.ok(list[i - 1].score >= list[i].score, 'sorted by score');
+  const ids = list.map((x) => x.activity.id);
+  assert.ok(ids.includes('brainwriting'), 'a quiet, introverted group gets the silent brainstorm');
+  // A pair can't get activities meant for 3 or more.
+  for (const x of suggestActivities(quiet.slice(0, 2))) assert.ok(x.activity.min <= 2);
+});
+
+test('every activity is bilingual and well formed', () => {
+  const ids = new Set();
+  for (const a of ACTIVITIES) {
+    assert.ok(!ids.has(a.id));
+    ids.add(a.id);
+    for (const k of ['title', 'format', 'what', 'tip']) assert.ok(a[k].ar && a[k].en, `${a.id}.${k}`);
+    assert.ok(a.steps.length >= 2 && a.steps.every((s) => s.ar && s.en));
+    assert.ok(a.min >= 2 && a.max >= a.min && a.fits.length);
+  }
+});
